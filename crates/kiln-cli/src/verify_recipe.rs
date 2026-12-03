@@ -68,7 +68,7 @@ pub fn verify(
         // the spec's own seed stands for the batch in the tools outside Kiln
         let dir = kiln_core::build::out_dir(project, &cfg, id);
         let anchors: Vec<String> = spec.anchors.iter().map(|a| format!("anchor_{}", a.id)).collect();
-        let wanted = crate::verify::Wanted { anchors: &anchors, animations: &spec.asset.animations };
+        let wanted = crate::verify::Wanted { anchors: &anchors, animations: &spec.asset.animations, bone_anchors: &[] };
         outside.push(crate::verify::khronos(&cfg, &dir, &first.glb, &subject, say)?);
         outside.push(crate::verify::godot_import(project, &cfg, id, &first.glb, &subject, &wanted, say)?);
     }

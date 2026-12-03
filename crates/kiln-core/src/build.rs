@@ -44,6 +44,9 @@ pub struct PlanAnchor {
     pub at: [f64; 3],
     /// Degrees about X, Y and Z.
     pub turn: [f64; 3],
+    /// The bone the anchor follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bone: Option<String>,
 }
 
 /// One copy of one part.
@@ -65,6 +68,9 @@ pub struct Item {
     pub turn: [f64; 3],
     /// The states it shows in (all when empty).
     pub only_in: Vec<String>,
+    /// A character piece fitted to bodies: keep the origin in the body's frame.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_origin: bool,
     pub moves: Option<String>,
     /// What is still to do by hand: a stand-in box, a retouch.
     pub todo: Option<String>,
@@ -215,6 +221,12 @@ fn paint(root: &Path, m: &Material) -> Paint {
 /// Refuses a spec whose shapes `kiln check` would reject, so Blender never
 /// gets shapes outside the limits (R6), even when build runs without check.
 pub fn refuse(spec: &Spec) -> Result<(), String> {
+    if crate::spec::is_combination(spec) {
+        return Err(format!(
+            "no se monta: «{}» es una combinación de personaje; Kiln la comprueba y se compone en el juego",
+            spec.asset.id
+        ));
+    }
     for p in &spec.parts {
         let problems = match (p.source.kind == "model", p.shapes.is_empty()) {
             (true, _) => {
@@ -340,6 +352,7 @@ pub fn plan(root: &Path, config: &Config, cat: &Catalog, spec: &Spec) -> Plan {
                 at: p.at.get(i).copied().unwrap_or([f64::NAN; 3]),
                 turn: p.turn.get(i).copied().unwrap_or([0.0; 3]),
                 only_in: p.only_in.clone(),
+                keep_origin: spec.piece.as_ref().is_some_and(|x| !x.on.is_empty()),
                 moves: p.moves.clone(),
                 todo: todo.clone(),
                 // an asset is a closed box: it comes with its own materials
@@ -382,6 +395,7 @@ pub fn plan(root: &Path, config: &Config, cat: &Catalog, spec: &Spec) -> Plan {
                 name: format!("anchor_{}", a.id),
                 at: a.at,
                 turn: a.turn,
+                bone: a.bone.clone(),
             })
             .collect(),
         uv_per_m,
@@ -507,6 +521,7 @@ mod tests {
             at: at.unwrap_or([f64::NAN; 3]),
             turn: [0.0; 3],
             only_in: Vec::new(),
+            keep_origin: false,
             moves: None,
             todo: None,
             material: None,
@@ -670,6 +685,44 @@ materials = { "beam/wood" = "pine", "flat/x" = "ghost" }
         let p = plan(Path::new("/p"), &config, &cat(), &spec);
         let text = serde_json::to_string(&p).unwrap();
         assert!(!text.contains("shapes") && !text.contains("uv_per_m"), "{text}");
+    }
+
+    #[test]
+    fn a_character_combination_is_checked_but_not_assembled() {
+        let combo = crate::spec::parse(
+            "[asset]\nid = \"colonist_a\"\nname = \"A\"\nlevel = \"character\"\nchildren = [\"body\", \"hair\"]\n",
+        )
+        .unwrap();
+        let err = refuse(&combo).unwrap_err();
+        assert!(err.contains("colonist_a") && err.contains("juego"), "{err}");
+        let mut cat = Catalog::default();
+        crate::spec::check(&combo, &Default::default(), &mut cat);
+        assert!(!cat.findings.iter().any(|f| f.code == "no_parts"), "{:?}", cat.findings);
+        let empty = crate::spec::parse("[asset]\nid = \"e\"\nname = \"E\"\n").unwrap();
+        let mut cat = Catalog::default();
+        crate::spec::check(&empty, &Default::default(), &mut cat);
+        assert!(cat.findings.iter().any(|f| f.code == "no_parts"));
+    }
+
+    #[test]
+    fn a_piece_spec_plans_keep_origin_and_bone_and_others_serialize_neither() {
+        let config = Config::parse("[project]\nname = \"t\"\n").unwrap();
+        let toml = |piece: &str| {
+            format!(
+                "[asset]\nid = \"a\"\nname = \"A\"\n{piece}[[anchors]]\nid = \"hand\"\nclass = \"c\"\nat = [0.0, 1.0, 0.0]\nbone = \"hand_r\"\n[[parts]]\nid = \"p\"\nwhat = \"x\"\nat = [[0.0, 0.0, 0.0]]\n[parts.source]\nkind = \"model\"\n"
+            )
+        };
+        let run = |t: &str| plan(Path::new("/p"), &config, &cat(), &crate::spec::parse(t).unwrap());
+        let on = run(&toml("[piece]\nslot = \"torso\"\non = [\"body\"]\n"));
+        assert!(on.items.iter().all(|i| i.keep_origin));
+        assert_eq!(on.anchors[0].bone.as_deref(), Some("hand_r"));
+        let text = serde_json::to_string(&on).unwrap();
+        assert!(text.contains("keep_origin") && text.contains("\"bone\""), "{text}");
+        let plain = serde_json::to_string(&run(&toml(""))).unwrap();
+        assert!(!plain.contains("keep_origin"), "{plain}");
+        let hoist = crate::spec::parse(include_str!("../../../examples/specs/hoist.toml")).unwrap();
+        let text = serde_json::to_string(&plan(Path::new("/p"), &config, &cat(), &hoist)).unwrap();
+        assert!(!text.contains("keep_origin") && !text.contains("\"bone\""), "{text}");
     }
 
     #[test]

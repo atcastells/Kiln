@@ -223,6 +223,14 @@ def base_to_origin(o):
     return hi - lo
 
 
+def size_of(o):
+    """The size of the mesh (Blender axes), leaving it where it was authored."""
+    vs = [v.co for v in o.data.vertices]
+    lo = Vector((min(v.x for v in vs), min(v.y for v in vs), min(v.z for v in vs)))
+    hi = Vector((max(v.x for v in vs), max(v.y for v in vs), max(v.z for v in vs)))
+    return hi - lo
+
+
 def tris(o):
     return sum(len(p.vertices) - 2 for m in meshes_of(o) for p in m.data.polygons)
 
@@ -296,7 +304,8 @@ def build(item, cache, uv_per_m=1.0):
                 src.name = "src_" + os.path.basename(model)
                 if item.get("split"):
                     split(src, item["split"])
-                cache[model] = (src, base_to_origin(src))
+                # a character piece keeps the frame of the body it was modelled on
+                cache[model] = (src, size_of(src) if item.get("keep_origin") else base_to_origin(src))
                 for c in src.users_collection:
                     c.objects.unlink(src)
         if model in cache:
@@ -331,7 +340,7 @@ def build(item, cache, uv_per_m=1.0):
             min(c.z for c in corners),
         )
     )
-    o.location = to_blender(item["at"]) - base
+    o.location = to_blender(item["at"]) - (Vector() if item.get("keep_origin") else base)
     dress(o, item)
     tag(o, item)
     return o
@@ -347,7 +356,28 @@ def anchor(a):
     o.rotation_mode = "XYZ"
     o.rotation_euler = Euler((rx, -rz, ry), "XYZ")
     collection("anchors").objects.link(o)
+    if a.get("bone"):
+        on_bone(o, a["bone"])
     return o
+
+
+def on_bone(o, name):
+    """Hangs the anchor from a bone so it follows it, keeping where it is at rest.
+
+    The child of a bone sits in the frame of the bone's tail at rest; placing
+    it against the posed bone would leave it off once exported.
+    """
+    rig = next((x for x in bpy.data.objects if x.type == "ARMATURE"), None)
+    if rig is None or name not in rig.data.bones:
+        raise SystemExit("assemble.py: el ancla " + o.name + " cuelga del hueso «" + name + "», que no está en el asset")
+    want = o.matrix_basis.copy()
+    bone = rig.data.bones[name]
+    tail = rig.matrix_world @ bone.matrix_local @ Matrix.Translation(Vector((0, bone.length, 0)))
+    o.parent = rig
+    o.parent_type = "BONE"
+    o.parent_bone = name
+    o.matrix_parent_inverse = Matrix.Identity(4)
+    o.matrix_basis = tail.inverted() @ want
 
 
 def main():

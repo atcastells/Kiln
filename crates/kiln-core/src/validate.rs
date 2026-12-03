@@ -358,6 +358,26 @@ pub fn asset_findings(
 
     for a in &expected.spec.anchors {
         let name = format!("anchor_{}", a.id);
+        if let Some(bone) = &a.bone {
+            // an anchor on a bone hangs from it; where it is counts in the world, at rest
+            let node = structure.nodes.iter().find(|n| n.name == name);
+            if node.is_none_or(|n| n.parent.as_deref() != Some(bone.as_str())) {
+                push(
+                    Severity::Error,
+                    "glb_anchor",
+                    format!("el ancla '{}' no cuelga del hueso '{bone}' en el GLB", a.id),
+                );
+            } else if let Some(at) = world_position(structure, &name)
+                && at.iter().zip(a.at).any(|(g, w)| (g - w).abs() > 0.001)
+            {
+                push(
+                    Severity::Error,
+                    "glb_anchor",
+                    format!("el nodo '{name}' está en {at:?} y el ancla '{}' pide {:?}", a.id, a.at),
+                );
+            }
+            continue;
+        }
         match structure
             .nodes
             .iter()
@@ -568,6 +588,135 @@ impl Report {
             recipe: None,
         }
     }
+}
+
+/// Rest position of a node in the world: local translation, rotation and
+/// scale composed up the parent chain. `None` if the node does not exist.
+fn world_position(s: &glb::Structure, name: &str) -> Option<[f64; 3]> {
+    let mut p = [0.0; 3];
+    let mut cur = s.nodes.iter().find(|n| n.name == name)?;
+    for _ in 0..=s.nodes.len() {
+        let [x, y, z, w] = cur.rotation;
+        let v = [p[0] * cur.scale[0], p[1] * cur.scale[1], p[2] * cur.scale[2]];
+        let cross = |a: [f64; 3], b: [f64; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let q = [x, y, z];
+        let t = cross(q, v);
+        let u = cross(q, t);
+        for i in 0..3 {
+            p[i] = cur.translation[i] + v[i] + 2.0 * (w * t[i] + u[i]);
+        }
+        match &cur.parent {
+            Some(parent) => cur = s.nodes.iter().find(|n| &n.name == parent)?,
+            None => return Some(p),
+        }
+    }
+    None
+}
+
+/// The rotation of a node in the world (quaternion x, y, z, w), composed up its parents.
+fn world_rotation(s: &glb::Structure, name: &str) -> Option<[f64; 4]> {
+    let mut q = [0.0, 0.0, 0.0, 1.0];
+    let mut cur = s.nodes.iter().find(|n| n.name == name)?;
+    for _ in 0..=s.nodes.len() {
+        // q = parent * q
+        let [ax, ay, az, aw] = cur.rotation;
+        let [bx, by, bz, bw] = q;
+        q = [
+            aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw,
+            aw * bw - ax * bx - ay * by - az * bz,
+        ];
+        match &cur.parent {
+            Some(parent) => cur = s.nodes.iter().find(|n| &n.name == parent)?,
+            None => return Some(q),
+        }
+    }
+    None
+}
+
+/// Whether a piece fits its body: a skinned piece shares the body's bones at
+/// the same rest pose; a piece worn on a bone has no skin and that bone exists.
+pub fn fit_findings(
+    subject: &str,
+    piece_id: &str,
+    piece: &glb::Structure,
+    bone: Option<&str>,
+    body_id: &str,
+    body: &glb::Structure,
+) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let mut err = |code: &str, message: String| {
+        out.push(Finding {
+            severity: Severity::Error,
+            subject: subject.into(),
+            code: code.into(),
+            message,
+        })
+    };
+    let body_joints: Vec<&String> = body.skins.iter().flat_map(|s| &s.joints).collect();
+    match bone {
+        Some(b) => {
+            if !piece.skins.is_empty() {
+                err(
+                    "piece_skin",
+                    format!("la pieza {piece_id} se lleva en el hueso {b} del cuerpo {body_id} y no debe tener piel (skin)"),
+                );
+            }
+            if !body_joints.iter().any(|j| j.as_str() == b) {
+                err(
+                    "piece_fit",
+                    format!("el cuerpo {body_id} no tiene el hueso {b} donde se lleva la pieza {piece_id}"),
+                );
+            }
+        }
+        None => {
+            if piece.skins.is_empty() {
+                err(
+                    "piece_skin",
+                    format!("la pieza {piece_id} no tiene piel (skin) y no indica un hueso donde llevarla en {body_id}"),
+                );
+            }
+            for joint in piece.skins.iter().flat_map(|s| &s.joints) {
+                if !body_joints.contains(&joint) {
+                    err(
+                        "piece_fit",
+                        format!("el hueso {joint} de la pieza {piece_id} no existe en el cuerpo {body_id}"),
+                    );
+                    continue;
+                }
+                let (a, b) = (world_position(piece, joint), world_position(body, joint));
+                if let (Some(a), Some(b)) = (a, b) {
+                    let d = (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
+                    if d > 0.0001 {
+                        err(
+                            "piece_fit",
+                            format!("el hueso {joint} de la pieza {piece_id} está a {d:.4} m de su sitio en el cuerpo {body_id}"),
+                        );
+                        continue;
+                    }
+                }
+                // in place but turned: the skin would still bend the wrong way
+                if let (Some(a), Some(b)) = (world_rotation(piece, joint), world_rotation(body, joint)) {
+                    let dot = (0..4).map(|i| a[i] * b[i]).sum::<f64>().abs().min(1.0);
+                    let deg = (2.0 * dot.acos()).to_degrees();
+                    if deg > 0.05 {
+                        err(
+                            "piece_fit",
+                            format!("el hueso {joint} de la pieza {piece_id} está girado {deg:.1}° respecto al cuerpo {body_id}"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1060,6 +1209,19 @@ at = [0.0, 1.0, 0.0]
         assert!(f[0].message.contains("anchor_top"));
         c.structure.nodes[2].parent = Some("root".into());
         assert!(compare(&c)[0].message.contains("no tiene el nodo raíz"));
+        // an anchor on a bone hangs from it, and is checked where it is in the world at rest
+        c.spec.anchors[0].bone = Some("body".into());
+        c.structure.nodes[1].translation = [0.0, 0.4, 0.0];
+        c.structure.nodes[2].parent = Some("body".into());
+        c.structure.nodes[2].translation = [0.0, 0.6, 0.0];
+        assert!(compare(&c).is_empty(), "{:?}", compare(&c));
+        c.structure.nodes[2].parent = Some("root".into());
+        assert!(compare(&c)[0].message.contains("no cuelga del hueso 'body'"));
+        c.structure.nodes[2].parent = Some("body".into());
+        c.structure.nodes[2].translation = [0.0, 1.0, 0.0];
+        assert_eq!(codes(&compare(&c)), ["glb_anchor"]);
+        c.spec.anchors[0].bone = None;
+        c.structure.nodes[1].translation = [0.0; 3];
         c.structure.nodes.pop();
         let f = compare(&c);
         assert_eq!(codes(&f), ["glb_anchor"]);
@@ -1245,5 +1407,61 @@ at = [0.0, 1.0, 0.0]
         let r = Report::new("a", "h".into(), "s".into(), vec![], vec![]);
         let v = serde_json::to_value(&r).unwrap();
         assert!(v.get("recipe").is_none());
+    }
+
+    fn rig(root_at: f64, joints: &[&str]) -> glb::Structure {
+        glb::Structure {
+            nodes: vec![
+                node("hips", None, [0.0, root_at, 0.0]),
+                node("spine", Some("hips"), [0.0, 0.5, 0.0]),
+                node("arm", Some("hips"), [0.3, 0.0, 0.0]),
+            ],
+            skins: if joints.is_empty() {
+                vec![]
+            } else {
+                vec![glb::Skin {
+                    name: "s".into(),
+                    joints: joints.iter().map(|j| j.to_string()).collect(),
+                }]
+            },
+            animations: vec![],
+        }
+    }
+
+    #[test]
+    fn a_piece_must_fit_the_body_it_is_worn_on() {
+        let body = rig(1.0, &["hips", "spine", "arm"]);
+        let mut extra = rig(1.0, &["hips", "spine", "arm"]);
+        extra.nodes.push(node("tail", Some("hips"), [0.0, 0.0, -0.2]));
+        extra.skins[0].joints.push("tail".into());
+        // the same bone, in the same place, but turned 90 degrees about Y
+        let mut turned = rig(1.0, &["spine", "arm"]);
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        turned.nodes.iter_mut().find(|n| n.name == "arm").unwrap().rotation = [0.0, half, 0.0, half];
+        // (piece, bone, expected code, words the message must name)
+        type Want<'a> = Option<(&'a str, &'a str)>;
+        let cases: Vec<(glb::Structure, Option<&str>, Want)> = vec![
+            (rig(1.0, &["spine", "arm"]), None, None),
+            (extra, None, Some(("piece_fit", "tail"))),
+            // the parent moved, so every child is off in the world
+            (rig(1.2, &["spine"]), None, Some(("piece_fit", "spine"))),
+            (turned, None, Some(("piece_fit", "arm"))),
+            (rig(1.0, &[]), None, Some(("piece_skin", "jacket"))),
+            (rig(1.0, &[]), Some("arm"), None),
+            (rig(1.0, &["spine"]), Some("arm"), Some(("piece_skin", "jacket"))),
+            (rig(1.0, &[]), Some("wing"), Some(("piece_fit", "wing"))),
+        ];
+        for (i, (piece, bone, want)) in cases.iter().enumerate() {
+            let f = fit_findings("s", "jacket", piece, *bone, "colonist", &body);
+            match want {
+                None => assert!(f.is_empty(), "case {i}: {f:?}"),
+                Some((code, word)) => {
+                    assert_eq!(codes(&f), [*code], "case {i}");
+                    assert!(matches!(f[0].severity, Severity::Error));
+                    let m = &f[0].message;
+                    assert!(m.contains(word) && m.contains("colonist"), "case {i}: {m}");
+                }
+            }
+        }
     }
 }

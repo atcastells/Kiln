@@ -1428,6 +1428,55 @@ que no pasan prompts.
 La revisión ya no lanza un segundo Claude por su cuenta (D1, desde la entrega
 17): el recorrido pide al agente del cliente que revise con `kiln-review`.
 
+## Entrega 19: personajes modulares (K019)
+
+Un cuerpo con esqueleto y las piezas que se le ponen (pelo, chaqueta) son
+assets sueltos, cada uno con su `build`, `verify` y `publish`. La ficha de la
+pieza dice a qué cuerpo va con una tabla `[piece]`:
+
+```toml
+[piece]
+slot = "top"                  # ranura que ocupa
+on = ["colonist_body"]        # cuerpos donde encaja (el `body_variant`)
+hides = []                    # ranuras que oculta
+# bone = "head"               # solo una pieza rígida: hueso del que cuelga
+```
+
+- **`[piece]` es estricta**: un campo desconocido es error. Sin la tabla, la
+  ficha se comporta como siempre. No hay `rig_version`: se compara
+  directamente el conjunto de huesos con su pose de reposo (posición y giro). Los juegos de
+  materiales son las `[[variants]]` de siempre.
+- **Marco del cuerpo.** La pieza lo conserva (no se recentra ni se
+  desplaza): sus partes van en `[0, 0, 0]` y sin `turn` (`piece_at`) y `on` debe nombrar
+  fichas que existan (`piece_on`).
+- **Rígida o con piel.** La rígida nombra su `bone` y no lleva piel. La que
+  lleva piel trae huesos que casan con el reposo del cuerpo; `verify` da
+  `piece_skin` o `piece_fit`, con la pieza, el cuerpo y el hueso. Si el cuerpo
+  aún no está montado, avisa (`piece_body`) en vez de fallar.
+- **Anclas de hueso.** `[[anchors]]` con `bone = "hand_l"` cuelga el ancla de
+  ese hueso y lo sigue; `at` y `turn` quedan en el marco del asset, en
+  reposo. Godot la importa como `BoneAttachment3D`; lo comprueban
+  `glb_anchor` y `godot_anchor_bone`.
+- **Combinaciones.** Una ficha `level = "character"` con `children` es un
+  personaje: un cuerpo (el hijo sin `[piece]`) más piezas.
+
+  ```toml
+  [asset]
+  id = "colonist_a"
+  level = "character"
+  children = ["colonist_body", "colonist_hair", "colonist_top"]
+  ```
+
+  `kiln check` da `combo` con dos cuerpos o ninguno, con una pieza cuyo `on`
+  deja fuera al cuerpo, o con una ranura repetida que ningún `hides` de otro
+  hijo oculta. Una combinación no se monta (`build` la rechaza): el juego
+  compone las piezas publicadas, y `asset.json` lleva `piece` y
+  `rig.bone_names` para ello.
+
+Límites: el tono de piel va horneado en el atlas de la cara, así que una
+variante de Piel no la tiñe; las capturas de 40/60/80 px se quedan en el
+juego; no hay retargeting entre esqueletos distintos.
+
 ## Lo que viene
 
 - La instalación como plugin de Claude Code y la app de escritorio (Tauri).

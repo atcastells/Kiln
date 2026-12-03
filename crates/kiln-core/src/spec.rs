@@ -19,6 +19,9 @@ pub struct Spec {
     /// Mount points: where the asset joins something else.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub anchors: Vec<Anchor>,
+    /// Present when the asset is a character piece.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece: Option<Piece>,
     /// The recipe of an asset generated in the game (instead of parts).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generator: Option<crate::generate::Generator>,
@@ -89,6 +92,22 @@ pub struct Anchor {
     /// Degrees about X, Y and Z.
     #[serde(default)]
     pub turn: [f64; 3],
+    /// The bone the anchor follows. `at` and `turn` stay in the asset frame, at rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bone: Option<String>,
+}
+
+/// A character piece: the slot it fills, the body specs it fits, the slots it hides, and for a rigid piece the bone it hangs from.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Piece {
+    pub slot: String,
+    #[serde(default)]
+    pub on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hides: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bone: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,6 +187,11 @@ pub enum Normals {
 }
 
 pub const KINDS: [&str; 6] = ["reuse", "variant", "search", "retouch", "asset", "model"];
+
+/// A character combination (`level = "character"` with `children`): checked, never assembled.
+pub fn is_combination(s: &Spec) -> bool {
+    s.asset.level.as_deref() == Some("character") && !s.asset.children.is_empty()
+}
 
 pub fn parse(text: &str) -> Result<Spec, String> {
     toml::from_str(text).map_err(|e| e.to_string())
@@ -309,6 +333,20 @@ pub fn nesting(specs: &[Spec], cat: &mut Catalog) {
                 }
             }
         }
+        if let Some(pc) = &s.piece {
+            for id in pc
+                .on
+                .iter()
+                .filter(|id| !specs.iter().any(|c| &c.asset.id == *id))
+            {
+                cat.findings.push(Finding {
+                    severity: Severity::Error,
+                    subject: format!("asset:{}", s.asset.id),
+                    code: "piece_on".into(),
+                    message: format!("`on` nombra «{id}», que no es una ficha"),
+                });
+            }
+        }
         if let Some(b) = s.asset.budget_tris
             && !made_of(s).is_empty()
         {
@@ -373,7 +411,7 @@ pub fn check(s: &Spec, rules: &crate::config::Rules, cat: &mut Catalog) {
                 .into(),
         );
     }
-    if s.parts.is_empty() && s.generator.is_none() {
+    if s.parts.is_empty() && s.generator.is_none() && !is_combination(s) {
         push(
             Severity::Error,
             id.clone(),
@@ -578,6 +616,17 @@ pub fn check(s: &Spec, rules: &crate::config::Rules, cat: &mut Catalog) {
                 format!(
                     "un asset con animaciones coloca cada pieza una vez; {n} copias no son posibles (una pieza con rig no se copia)"
                 ),
+            );
+        }
+        if s.piece.as_ref().is_some_and(|x| !x.on.is_empty())
+            && p.at.iter().chain(&p.turn).any(|a| *a != [0.0, 0.0, 0.0])
+        {
+            push(
+                Severity::Error,
+                subject.clone(),
+                "piece_at",
+                "una pieza de personaje conserva el marco del cuerpo: va en el origen, sin desplazar con `at` ni girar con `turn`"
+                    .into(),
             );
         }
         for st in &p.only_in {
@@ -1129,6 +1178,35 @@ mod nesting_tests {
     }
 
     #[test]
+    fn a_piece_keeps_the_body_frame_and_names_real_bodies() {
+        let piece = |id: &str, on: &str, at: &str| {
+            let mut s = spec(id, &[], &[]);
+            let text = format!(
+                "[asset]\nid = \"{id}\"\nname = \"{id}\"\n[piece]\nslot = \"torso\"\non = [{on}]\n[[parts]]\nid = \"p\"\nwhat = \"p\"\nmaterial = \"iron\"\nat = [{at}]\n[parts.source]\nkind = \"asset\"\nfrom = \"x\"\n"
+            );
+            s.parts = parse(&text).unwrap().parts;
+            s.piece = parse(&text).unwrap().piece;
+            s
+        };
+        let cases = [
+            ("[1.0, 0.0, 0.0]", "\"body\"", Some("piece_at"), None),
+            // a turn also takes the piece out of the body's frame
+            ("[0.0, 0.0, 0.0]]\nturn = [[0.0, 90.0, 0.0]", "\"body\"", Some("piece_at"), None),
+            ("[0.0, 0.0, 0.0]", "\"ghost\"", None, Some("piece_on")),
+            ("[0.0, 0.0, 0.0]", "\"body\"", None, None),
+        ];
+        for (at, on, want_at, want_on) in cases {
+            let specs = vec![spec("body", &[], &[]), piece("jacket", on, at)];
+            let mut cat = Catalog::default();
+            check(&specs[1], &Default::default(), &mut cat);
+            nesting(&specs, &mut cat);
+            let has = |c: &str| cat.findings.iter().any(|f| f.code == c);
+            assert_eq!(has("piece_at"), want_at.is_some(), "{at} {on}");
+            assert_eq!(has("piece_on"), want_on.is_some(), "{at} {on}");
+        }
+    }
+
+    #[test]
     fn an_asset_part_is_a_closed_box() {
         let text = "[asset]\nid = \"a\"\nname = \"A\"\n[[parts]]\nid = \"e\"\nwhat = \"motor\"\nmaterial = \"iron\"\n[parts.source]\nkind = \"asset\"\nfrom = \"engine\"\n";
         let mut cat = Catalog::default();
@@ -1188,6 +1266,37 @@ mod anchor_tests {
     fn a_clean_spec_has_neither() {
         let c = codes("[[anchors]]\nid = \"top\"\nclass = \"s\"\n[[anchors]]\nid = \"base\"\nclass = \"s\"\n");
         assert!(!c.iter().any(|x| x.starts_with("anchor_")), "{c:?}");
+    }
+
+    #[test]
+    fn reads_a_piece_and_an_anchor_bone() {
+        let s = parse(&format!(
+            "{HEAD}[piece]\nslot = \"head\"\non = [\"body_a\"]\nhides = [\"hair\"]\nbone = \"head\"\n[[anchors]]\nid = \"hat\"\nclass = \"socket\"\nbone = \"head\"\n"
+        ))
+        .unwrap();
+        let p = s.piece.unwrap();
+        assert_eq!(p.slot, "head");
+        assert_eq!(p.on, ["body_a"]);
+        assert_eq!(p.hides, ["hair"]);
+        assert_eq!(p.bone.as_deref(), Some("head"));
+        assert_eq!(s.anchors[0].bone.as_deref(), Some("head"));
+    }
+
+    #[test]
+    fn an_unknown_piece_field_is_refused() {
+        let r = parse(&format!(
+            "{HEAD}[piece]\nslot = \"head\"\ncompatible_with = [\"x\"]\n"
+        ));
+        assert!(r.is_err(), "{r:?}");
+    }
+
+    #[test]
+    fn no_piece_and_no_bone_serialize_as_before() {
+        let out = toml::to_string(
+            &parse(&format!("{HEAD}[[anchors]]\nid = \"a\"\nclass = \"s\"\n")).unwrap(),
+        )
+        .unwrap();
+        assert!(!out.contains("piece") && !out.contains("bone"), "{out}");
     }
 }
 

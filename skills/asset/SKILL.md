@@ -137,6 +137,36 @@ de las acciones: `animations = ["idle", "walk"]`. Esa pieza va una sola vez
 queda el origen de su fuente (los pies, si el `.blend` los tiene en el origen).
 El kit de un personaje vive fuera del proyecto de Godot.
 
+**Personajes modulares.** Una pieza que se pone a un cuerpo con esqueleto
+(pelo, chaqueta) añade `[piece]`, estricta (un campo desconocido es error):
+
+```toml
+[piece]
+slot = "top"                # ranura
+on = ["colonist_body"]      # cuerpos donde encaja; deben existir (`piece_on`)
+hides = []                  # ranuras que oculta
+# bone = "head"             # solo la rígida: hueso del que cuelga
+```
+
+- Conserva el marco del cuerpo: sus partes van en `[0, 0, 0]` y sin `turn` (`piece_at`).
+- Rígida: nombra su `bone` y no lleva piel. Con piel: sus huesos casan con el
+  reposo del cuerpo; `verify` da `piece_skin` / `piece_fit` (pieza, cuerpo,
+  hueso) y el aviso `piece_body` si el cuerpo aún no está montado.
+- No hay `rig_version`: se compara el reposo. `body_variant` es `on`; los
+  juegos de materiales son `[[variants]]`.
+- `[[anchors]]` con `bone = "hand_l"` cuelga de ese hueso y lo sigue (`at` y
+  `turn` en el marco del asset, en reposo); Godot lo importa como
+  `BoneAttachment3D` (`glb_anchor`, `godot_anchor_bone`).
+- Combinación: ficha `level = "character"` con `children = ["body", "hair",
+  "top"]` (un cuerpo, el hijo sin `[piece]`, más piezas). `check` da `combo`
+  con dos cuerpos o ninguno, una pieza cuyo `on` deja fuera al cuerpo, o una
+  ranura repetida que ningún `hides` oculta. No se monta (`build` la
+  rechaza): el juego compone las piezas; `asset.json` lleva `piece` y
+  `rig.bone_names`.
+- Límites: el tinte de la cara (el tono de piel horneado en el atlas no sigue
+  una variante de Piel), las capturas 40/60/80 px (en el juego) y el
+  retargeting entre esqueletos distintos (no hay).
+
 Si la malla debe ser cerrada y de una topología concreta (una cavidad, un
 casco), añade `[mesh]` y `kiln verify` la comprueba (borde abierto, aristas,
 orientación, piezas y género, sentido de las normales, autointersección);

@@ -1,0 +1,14 @@
+[asset]
+id = "probe_hair"
+name = "Pelo de prueba"
+asked = "k019 probe"
+budget_tris = 200
+status = "layout"
+
+[[parts]]
+id = "hair"
+what = "hair cap"
+count = 1
+size_m = [0.36, 0.17, 0.36]
+source = { kind = "reuse", from = "colonist/hair" }
+at = [[0, 1.42, 0]]
