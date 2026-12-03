@@ -68,6 +68,26 @@ pub fn verify_asset(
         findings.extend(validate::asset_findings(
             &subject, &info, &structure, &expected,
         ));
+        // a character piece must fit each body it is worn on, as built
+        for body in spec.piece.iter().flat_map(|p| p.on.iter()) {
+            let glb = build::out_dir(project, &cfg, body).join(format!("{body}.glb"));
+            match glb::structure(&glb) {
+                Ok(b) => findings.extend(validate::fit_findings(
+                    &subject,
+                    id,
+                    &structure,
+                    spec.piece.as_ref().and_then(|p| p.bone.as_deref()),
+                    body,
+                    &b,
+                )),
+                Err(_) => findings.push(Finding {
+                    severity: Severity::Warn,
+                    subject: subject.clone(),
+                    code: "piece_body".into(),
+                    message: format!("el cuerpo «{body}» no está montado: no se comprueba que «{id}» encaje en él"),
+                }),
+            }
+        }
     }
     let mut outputs = BTreeMap::from([(format!("{id}.glb"), kiln_core::asset::sha256_hex(&bytes))]);
     // the colour variants are the same assembly: only the file itself is checked
@@ -99,9 +119,15 @@ pub fn verify_asset(
             .iter()
             .map(|a| format!("anchor_{}", a.id))
             .collect();
+        let bone_anchors: Vec<(String, String)> = spec
+            .anchors
+            .iter()
+            .filter_map(|a| Some((format!("anchor_{}", a.id), a.bone.clone()?)))
+            .collect();
         let wanted = Wanted {
             anchors: &anchors,
             animations: &spec.asset.animations,
+            bone_anchors: &bone_anchors,
         };
         let (check, found) = godot_import(project, &cfg, id, &file, &subject, &wanted, &mut say)?;
         checks.push(check);
@@ -224,6 +250,8 @@ fn scratch_dir(project: &Path, cfg: &Config, id: &str) -> Result<PathBuf, String
 pub(crate) struct Wanted<'a> {
     pub(crate) anchors: &'a [String],
     pub(crate) animations: &'a [String],
+    /// The anchors that hang from a bone, as `(node, bone)`.
+    pub(crate) bone_anchors: &'a [(String, String)],
 }
 
 /// Godot imports the GLB into a scratch project of the cache and instances it.
@@ -310,6 +338,7 @@ pub(crate) fn godot_import(
             &out,
             wanted.animations,
         ));
+        findings.extend(kiln_core::godot::bone_anchor_findings(subject, &out, wanted.bone_anchors));
     }
     let errors = findings
         .iter()

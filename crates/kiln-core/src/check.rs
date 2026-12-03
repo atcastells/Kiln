@@ -194,6 +194,75 @@ pub fn anchors(config: &Config, cat: &mut Catalog) {
     cat.findings.extend(out);
 }
 
+/// Character combinations: one body, pieces that fit it, no slot filled twice.
+pub fn combinations(cat: &mut Catalog) {
+    let mut out = Vec::new();
+    for s in cat
+        .specs
+        .iter()
+        .filter(|s| s.asset.level.as_deref() == Some("character"))
+    {
+        let id = &s.asset.id;
+        let mut finding = |message: String| {
+            out.push(Finding {
+                severity: Severity::Error,
+                subject: format!("asset:{id}"),
+                code: "combo".into(),
+                message,
+            })
+        };
+        let mut kids = Vec::new();
+        for c in &s.asset.children {
+            let cid = c.rsplit(':').next().unwrap_or(c);
+            match cat.specs.iter().find(|k| k.asset.id == cid) {
+                Some(k) => kids.push(k),
+                None => finding(format!(
+                    "la combinación «{id}» lista el hijo «{cid}», que no tiene ficha"
+                )),
+            }
+        }
+        let bodies: Vec<&str> = kids
+            .iter()
+            .filter(|k| k.piece.is_none())
+            .map(|k| k.asset.id.as_str())
+            .collect();
+        if bodies.len() != 1 {
+            finding(format!(
+                "la combinación «{id}» debe tener exactamente un cuerpo (hijo sin [piece]); tiene {}: {}",
+                bodies.len(),
+                bodies.join(", ")
+            ));
+        }
+        let pieces: Vec<_> = kids
+            .iter()
+            .filter_map(|k| k.piece.as_ref().map(|p| (k.asset.id.as_str(), p)))
+            .collect();
+        if let [body] = bodies[..] {
+            for (pid, p) in pieces
+                .iter()
+                .filter(|(_, p)| !p.on.iter().any(|o| o == body))
+            {
+                finding(format!(
+                    "la pieza «{pid}» de la combinación «{id}» no encaja en el cuerpo «{body}» (su `on` es {:?}; ranura «{}»)",
+                    p.on, p.slot
+                ));
+            }
+        }
+        for (i, (a, pa)) in pieces.iter().enumerate() {
+            for (b, pb) in &pieces[i + 1..] {
+                let hidden = pieces.iter().any(|(_, q)| q.hides.contains(&pa.slot));
+                if pa.slot == pb.slot && !hidden {
+                    finding(format!(
+                        "las piezas «{a}» y «{b}» de la combinación «{id}» ocupan la misma ranura «{}» y ninguna otra la oculta",
+                        pa.slot
+                    ));
+                }
+            }
+        }
+    }
+    cat.findings.extend(out);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,5 +362,80 @@ mod tests {
     fn no_anchors_anywhere_adds_nothing() {
         let c = anchor_codes("[project]\nname = \"x\"\n", None, Some([9.0, 9.0, 9.0]));
         assert!(c.is_empty());
+    }
+
+    #[test]
+    fn a_combination_needs_one_body_fitting_pieces_and_free_slots() {
+        let spec = |id: &str, level: &str, extra: &str| {
+            let lv = if level.is_empty() {
+                String::new()
+            } else {
+                format!("level = \"{level}\"\n")
+            };
+            crate::spec::parse(&format!(
+                "[asset]\nid = \"{id}\"\nname = \"N\"\n{lv}{extra}"
+            ))
+            .unwrap()
+        };
+        let piece = |slot: &str, on: &str, hides: &str| {
+            format!("[piece]\nslot = \"{slot}\"\non = [{on}]\nhides = [{hides}]\n")
+        };
+        let kids = |ids: &str| format!("children = [{ids}]\n");
+        // (children of the combination, extra specs, expected message fragments)
+        type Case<'a> = (&'a str, Vec<(&'a str, String)>, Vec<&'a str>);
+        let cases: Vec<Case> = vec![
+            (
+                "\"body\", \"character:hat\"",
+                vec![("hat", piece("head", "\"body\"", ""))],
+                vec![],
+            ),
+            (
+                "\"body\", \"hat\", \"cap\"",
+                vec![
+                    ("hat", piece("head", "\"body\"", "")),
+                    ("cap", piece("head", "\"body\"", "")),
+                ],
+                vec!["head", "hat", "cap"],
+            ),
+            (
+                "\"body\", \"hat\", \"cap\"",
+                vec![
+                    ("hat", piece("head", "\"body\"", "\"head\"")),
+                    ("cap", piece("head", "\"body\"", "")),
+                ],
+                vec![],
+            ),
+            (
+                "\"body\", \"coat\"",
+                vec![("coat", piece("torso", "\"other\"", ""))],
+                vec!["coat", "body"],
+            ),
+            (
+                "\"body\", \"body2\"",
+                vec![("body2", String::new())],
+                vec!["body", "body2"],
+            ),
+            ("\"body\", \"ghost\"", vec![], vec!["ghost"]),
+        ];
+        for (children, extra, want) in cases {
+            let mut cat = empty();
+            cat.specs.push(spec("body", "", ""));
+            for (id, body) in &extra {
+                cat.specs.push(spec(id, "", body));
+            }
+            cat.specs.push(spec("combo1", "character", &kids(children)));
+            combinations(&mut cat);
+            let msgs: Vec<_> = cat.findings.iter().filter(|f| f.code == "combo").collect();
+            assert_eq!(msgs.is_empty(), want.is_empty(), "{children}: {msgs:?}");
+            for f in &msgs {
+                assert_eq!(f.subject, "asset:combo1");
+                assert!(f.message.contains("combo1"));
+                assert!(matches!(f.severity, Severity::Error));
+            }
+            let all: String = msgs.iter().map(|f| f.message.as_str()).collect();
+            for w in want {
+                assert!(all.contains(w), "{children}: «{w}» not in {all}");
+            }
+        }
     }
 }

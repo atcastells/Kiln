@@ -188,17 +188,56 @@ pub fn link_materials(import_text: &str, links: &BTreeMap<String, Option<String>
     Ok(format!("{}{}{}", &import_text[..at], pretty, &rest[len..]))
 }
 
+/// Farthest (m) a bone anchor may drift from its bone before it is an error.
+const ANCHOR_FOLLOW_MAX_M: f64 = 0.001;
+
 /// Findings about the rig Godot saw in the import, against the animations the
 /// spec expects. Nothing is required when `expected` is empty.
+/// The anchors the spec hangs from a bone, as `(node, bone)`, must reach Godot under that bone.
+pub fn bone_anchor_findings(subject: &str, report: &serde_json::Value, expected: &[(String, String)]) -> Vec<Finding> {
+    let found = report.get("anchors").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let text = |a: &serde_json::Value, k: &str| a.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    expected
+        .iter()
+        .filter(|(name, bone)| {
+            !found
+                .iter()
+                .any(|a| text(a, "name").as_ref() == Some(name) && text(a, "bone").as_ref() == Some(bone))
+        })
+        .map(|(name, bone)| Finding {
+            severity: Severity::Error,
+            subject: subject.into(),
+            code: "godot_anchor_bone".into(),
+            message: format!("el ancla «{name}» no cuelga del hueso «{bone}» en Godot"),
+        })
+        .collect()
+}
+
 pub fn rig_import_findings(subject: &str, report: &serde_json::Value, expected: &[String]) -> Vec<Finding> {
     let mut out = Vec::new();
-    if expected.is_empty() {
-        return out;
-    }
     let mut push = |severity, code: &str, message: String| {
         out.push(Finding { severity, subject: subject.into(), code: code.into(), message });
     };
     let listed = |key: &str| report.get(key).and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    // follow_m: largest distance (m) between the anchor and its bone, over the sampled instants.
+    for a in listed("anchors") {
+        let text = |k: &str| a.get(k).and_then(|v| v.as_str()).unwrap_or("?").to_string();
+        let follow = a.get("follow_m").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        if follow > ANCHOR_FOLLOW_MAX_M {
+            push(
+                Severity::Error,
+                "godot_anchor_static",
+                format!(
+                    "el ancla «{}» no sigue al hueso «{}» en Godot (se separa {follow:.3} m)",
+                    text("name"),
+                    text("bone")
+                ),
+            );
+        }
+    }
+    if expected.is_empty() {
+        return out;
+    }
     if listed("skeletons").is_empty() {
         push(Severity::Error, "godot_no_skeleton", "Godot no encuentra ningún esqueleto en el asset".into());
     }
@@ -282,6 +321,37 @@ mod tests {
         let f = rig_import_findings("a.glb", &report, &names(&["idle"]));
         assert_eq!(codes(&f), ["godot_animation_static"]);
         assert_eq!(f[0].severity, Severity::Warn);
+    }
+
+    #[test]
+    fn a_bone_anchor_must_follow_its_bone() {
+        let with = |anchors: serde_json::Value| json!({
+            "skeletons": [{ "bones": 3 }],
+            "animations": [{ "name": "idle", "length": 1.0, "moves": true }],
+            "anchors": anchors
+        });
+        let expected = names(&["idle"]);
+        let follows = with(json!([{ "name": "anchor_hand_l", "bone": "hand_l", "follow_m": 0.0 }]));
+        assert!(rig_import_findings("a.glb", &follows, &expected).is_empty());
+        let still = with(json!([{ "name": "anchor_hand_l", "bone": "hand_l", "follow_m": 0.23 }]));
+        let f = rig_import_findings("a.glb", &still, &expected);
+        assert_eq!(codes(&f), ["godot_anchor_static"]);
+        assert_eq!(f[0].severity, Severity::Error);
+        assert!(f[0].message.contains("anchor_hand_l") && f[0].message.contains("hand_l"));
+    }
+
+    #[test]
+    fn a_declared_bone_anchor_must_hang_from_that_bone() {
+        let want = vec![("anchor_hand_l".to_string(), "hand_l".to_string())];
+        let report = |anchors: serde_json::Value| json!({ "anchors": anchors });
+        let hangs = report(json!([{ "name": "anchor_hand_l", "bone": "hand_l", "follow_m": 0.0 }]));
+        assert!(bone_anchor_findings("a.glb", &hangs, &want).is_empty());
+        for wrong in [json!([]), json!([{ "name": "anchor_hand_l", "bone": "hand_r", "follow_m": 0.0 }])] {
+            let f = bone_anchor_findings("a.glb", &report(wrong), &want);
+            assert_eq!(codes(&f), ["godot_anchor_bone"]);
+            assert!(f[0].message.contains("anchor_hand_l") && f[0].message.contains("hand_l"), "{f:?}");
+        }
+        assert!(bone_anchor_findings("a.glb", &json!({}), &[]).is_empty());
     }
 
     #[test]

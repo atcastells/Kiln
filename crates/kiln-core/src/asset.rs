@@ -95,6 +95,9 @@ pub struct Contract {
     pub licenses: Vec<String>,
     pub credits: Vec<String>,
     pub tools: Vec<ToolRef>,
+    /// Character piece block of the spec; absent when it has no `[piece]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece: Option<crate::spec::Piece>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -148,6 +151,9 @@ pub struct Output {
 pub struct Rig {
     /// Joints over all skins.
     pub bones: u64,
+    /// Joint names, in skin order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bone_names: Vec<String>,
     /// Sorted by name.
     pub animations: Vec<RigAnimation>,
 }
@@ -173,6 +179,7 @@ fn rig_of(s: &glb::Structure) -> Option<Rig> {
     animations.sort_by(|a, b| a.name.cmp(&b.name));
     Some(Rig {
         bones: s.skins.iter().map(|k| k.joints.len() as u64).sum(),
+        bone_names: s.skins.iter().flat_map(|k| k.joints.clone()).collect(),
         animations,
     })
 }
@@ -296,6 +303,7 @@ pub fn contract(b: &Built) -> Result<Contract, String> {
                 version: t.version.clone(),
             })
             .collect(),
+        piece: spec.piece.clone(),
     })
 }
 
@@ -557,6 +565,29 @@ from = "child"
         assert!(c.outputs[0].rig.is_none());
         let json = serde_json::to_value(&c).unwrap();
         assert!(json["outputs"][0].get("rig").is_none());
+        assert!(json.get("piece").is_none());
+        std::fs::remove_dir_all(&w.dir).unwrap();
+    }
+
+    #[test]
+    fn a_character_piece_and_its_bone_names_reach_the_contract() {
+        let mut w = world("piece");
+        w.spec.piece = Some(crate::spec::Piece {
+            slot: "jacket".into(),
+            on: vec!["body".into()],
+            hides: vec!["torso".into()],
+            bone: Some("hip".into()),
+        });
+        let path = w.dir.join("hero.glb");
+        std::fs::write(&path, glb_from_json(RIGGED)).unwrap();
+        let c = contract(&built(&w, vec![(None, path)])).unwrap();
+        let json = serde_json::to_value(&c).unwrap();
+        assert_eq!(
+            json["piece"],
+            serde_json::json!({"slot":"jacket","on":["body"],"hides":["torso"],"bone":"hip"})
+        );
+        assert_eq!(json["outputs"][0]["rig"]["bone_names"], serde_json::json!(["root", "hip"]));
+        assert_eq!(json["outputs"][0]["rig"]["bones"], 2);
         std::fs::remove_dir_all(&w.dir).unwrap();
     }
 

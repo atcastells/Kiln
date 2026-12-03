@@ -1,0 +1,14 @@
+[asset]
+id = "probe_top"
+name = "Chaqueta de prueba"
+asked = "k019 probe"
+budget_tris = 200
+status = "layout"
+
+[[parts]]
+id = "top"
+what = "jacket skinned to the body bones"
+count = 1
+size_m = [0.7, 0.42, 0.26]
+source = { kind = "reuse", from = "colonist/top" }
+at = [[0, 0, 0]]

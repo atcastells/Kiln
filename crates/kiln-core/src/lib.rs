@@ -63,6 +63,7 @@ pub fn open_with(project: &Path, config: Config) -> Result<Catalog, String> {
     }
     catalog.builds = build::reports(project, &config, &catalog.specs);
     check::anchors(&config, &mut catalog);
+    check::combinations(&mut catalog);
     let specs = std::mem::take(&mut catalog.specs);
     spec::nesting(&specs, &mut catalog);
     catalog.specs = specs;
