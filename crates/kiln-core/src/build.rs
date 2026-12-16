@@ -95,6 +95,9 @@ pub struct Paint {
     pub color: Option<[f64; 3]>,
     /// The colour map, absolute.
     pub albedo: Option<String>,
+    /// Opacity of a see-through material, the `alpha` of its row (between 0 and 1); none = opaque.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha: Option<f64>,
 }
 
 /// What Blender wrote after building: read back by the catalog.
@@ -215,6 +218,7 @@ fn paint(root: &Path, m: &Material) -> Paint {
             .albedo
             .as_ref()
             .map(|a| root.join(a).to_string_lossy().into()),
+        alpha: m.detail.get("alpha").and_then(|a| a.as_f64()).filter(|a| *a > 0.0 && *a < 1.0),
     }
 }
 
