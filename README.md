@@ -107,7 +107,8 @@ Blender sin ventana con `crates/kiln-cli/blender/assemble.py`:
   y «retocar» se estiran a `size_m`;
 - pone una caja de su medida en las que hay que buscar o no tienen glTF;
 - viste cada pieza con su material de la paleta (textura de color o color de
-  la tabla, `[materials] color_keys`) y cada ranura con su vínculo;
+  la tabla, `[materials] color_keys`) y cada ranura con su vínculo; una fila con
+  `alpha` entre 0 y 1 sale transparente;
 - escribe `<build>/<id>/<id>.glb`, el `.blend` y `report.json` con los
   triángulos y lo que queda por terminar a mano. Cada objeto lleva en sus
   extras su pieza, si se mueve y en qué estados sale, para Godot.

@@ -11,7 +11,7 @@ const KILN: &str = "[project]\nname = \"model_probe\"\nengine = \"godot\"\n\n\
     [materials]\ntables = [\"data/materials.toml\"]\ncolor_keys = [\"color\"]\n";
 
 const MATERIALS: &str = "[[materials]]\nid = \"pine\"\nname = \"Pino\"\ncolor = [0.8, 0.65, 0.4]\n\n\
-    [[materials]]\nid = \"iron\"\nname = \"Hierro\"\ncolor = [0.25, 0.25, 0.28]\n";
+    [[materials]]\nid = \"iron\"\nname = \"Hierro\"\ncolor = [0.25, 0.25, 0.28]\nalpha = 0.3\n";
 
 const SPEC: &str = "[asset]\nid = \"probe\"\nname = \"Prueba\"\nasked = \"prueba\"\nstatus = \"layout\"\n\n\
     [[parts]]\nid = \"frame\"\nwhat = \"marco\"\nsource = { kind = \"model\" }\n\
@@ -61,6 +61,17 @@ fn a_model_part_is_built_from_its_shapes() {
     let mut names = info.materials.clone();
     names.sort();
     assert_eq!(names, ["frame/Leg", "frame/Top"]);
+
+    // Only the row with an alpha is see-through.
+    let glb = std::fs::read(p.path().join("kiln/build/probe/probe.glb")).unwrap();
+    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+    for m in doc["materials"].as_array().unwrap() {
+        let leg = m["name"] == "frame/Leg";
+        let alpha = m["pbrMetallicRoughness"]["baseColorFactor"][3].as_f64().unwrap();
+        assert!((alpha - if leg { 0.3 } else { 1.0 }).abs() < 1e-6, "{m}");
+        assert_eq!(m["alphaMode"] == "BLEND", leg, "{m}");
+    }
 
     let report: serde_json::Value =
         serde_json::from_str(&p.read("kiln/build/probe/report.json")).unwrap();

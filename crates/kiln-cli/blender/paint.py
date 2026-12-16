@@ -43,6 +43,12 @@ def wear(name, paint, own):
             links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
         elif paint.get("color"):
             bsdf.inputs["Base Color"].default_value = (*paint["color"], 1.0)
+        if paint.get("alpha") is not None:
+            bsdf.inputs["Alpha"].default_value = paint["alpha"]
+            if hasattr(m, "surface_render_method"):
+                m.surface_render_method = "BLENDED"
+            else:  # Blender before 4.2
+                m.blend_method = "BLEND"
     m["kiln_name"] = name
     m["kiln_zone"] = name.split("/", 1)[1]
     # a model's own material keeps the palette key it already wore, if any
