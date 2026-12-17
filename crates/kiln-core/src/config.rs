@@ -351,6 +351,10 @@ pub struct Tools {
     /// glTF-Transform; `kiln tools` reports its version, nothing else uses it.
     #[serde(default = "default_gltf_transform")]
     pub gltf_transform: String,
+    /// How many assets a batch builds or verifies at once; half the cores
+    /// when absent.
+    #[serde(default)]
+    pub jobs: Option<usize>,
 }
 
 impl Default for Tools {
@@ -364,6 +368,7 @@ impl Default for Tools {
             timeout_s: default_timeout(),
             gltf_validator: default_gltf_validator(),
             gltf_transform: default_gltf_transform(),
+            jobs: None,
         }
     }
 }

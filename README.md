@@ -1478,6 +1478,33 @@ Límites: el tono de piel va horneado en el atlas de la cara, así que una
 variante de Piel no la tiñe; las capturas de 40/60/80 px se quedan en el
 juego; no hay retargeting entre esqueletos distintos.
 
+## Entrega 20: una tanda de piezas (K020)
+
+```bash
+kiln batch --project ../mi-juego --assets 'crew_base_hair_*,crew_base_boots_male'
+kiln batch --project ../mi-juego --assets 'door,crate' --steps build,verify --jobs 4
+```
+
+Monta, verifica y publica varias piezas de una vez. `--assets` lleva ids y
+patrones con `*`, separados por comas. Un patrón que no nombra nada, o una
+receta (`[generator]`), para la tanda antes de empezar. Así funciona:
+
+- Exporta los `.blend` que usa la tanda, varios a la vez.
+- Lo que forma parte de varias piezas, y un cuerpo que la tanda también
+  monta, se monta primero y una sola vez.
+- El resto se monta y se verifica hasta `--jobs` a la vez. Cada pieza se
+  verifica en cuanto se monta. Por defecto van `[tools] jobs` piezas a la
+  vez, o la mitad de los núcleos.
+- Al publicar, Godot importa una sola vez para toda la tanda.
+
+Cada pieza falla por su cuenta: la que Godot no importó conserva la versión
+publicada que tenía. Al final sale una línea por pieza, con el paso al que
+llegó y el primer error, y el código de salida es 1 si alguna falló. Por MCP,
+la herramienta `batch` hace lo mismo en un solo trabajo.
+
+En ASTRA, 28 piezas de personaje (18 peinados y 10 prendas) tardan 129 s
+con 8 a la vez. Una a una, cada pieza tarda unos 50 s.
+
 ## Lo que viene
 
 - La instalación como plugin de Claude Code y la app de escritorio (Tauri).

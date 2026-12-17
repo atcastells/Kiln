@@ -13,11 +13,13 @@
 //!   kiln paint  --project DIR [--config FILE] --asset ID [--variant ID]   wear its materials again, no assembling
 //!   kiln verify --project DIR [--config FILE] --asset ID     check the built GLB: own checks, glTF Validator if installed, Godot import
 //!   kiln publish --project DIR [--config FILE] --asset ID    copy a verified asset to `[publish] dir` for the game
+//!   kiln batch  --project DIR [--config FILE] --assets ID,GLOB* [--steps build,verify,publish] [--jobs N]   several assets side by side, one Godot import
 //!   kiln godot  --project DIR [--config FILE]                Godot measures its own pieces
 //!   kiln review --project DIR [--config FILE] --asset ID     build, render, review and fix, up to 3 rounds
 //!   kiln content-manifest --project DIR [--config FILE] [--set NAME]   Godot lists the ids of the scenes of the content sets
 
 mod agent;
+mod batch;
 mod content;
 mod core;
 mod fetch;
@@ -48,6 +50,10 @@ struct Args {
     set: Option<String>,
     ui_dir: Option<PathBuf>,
     seed: Option<u32>,
+    /// `batch`: ids and globs, the steps and how many at once.
+    assets: Vec<String>,
+    steps: Option<String>,
+    jobs: Option<usize>,
     /// Whether `--project` was given (only `mcp` works without it).
     project_given: bool,
     /// `serve --core`: started by `kiln mcp`, leaves when nobody uses it.
@@ -71,6 +77,9 @@ fn parse() -> Result<Args, String> {
         set: None,
         ui_dir: None,
         seed: None,
+        assets: Vec::new(),
+        steps: None,
+        jobs: None,
         project_given: false,
         core: false,
         force: false,
@@ -90,6 +99,9 @@ fn parse() -> Result<Args, String> {
             "--config" => a.config = Some(PathBuf::from(val()?)),
             "--out" => a.out = Some(PathBuf::from(val()?)),
             "--asset" => a.asset = Some(val()?),
+            "--assets" => a.assets.extend(val()?.split(',').map(String::from)),
+            "--steps" => a.steps = Some(val()?),
+            "--jobs" => a.jobs = Some(val()?.parse().map_err(|_| "--jobs debe ser un número")?),
             "--variant" => a.variant = Some(val()?),
             "--set" => a.set = Some(val()?),
             "--ui-dir" => a.ui_dir = Some(PathBuf::from(val()?)),
@@ -107,7 +119,7 @@ fn parse() -> Result<Args, String> {
     Ok(a)
 }
 
-const USAGE: &str = "uso: kiln <index|check|tools|setup|mcp|trust|serve|stop|build|generate|paint|verify|publish|review|godot|content-manifest> --project DIR [--config FILE] [--out FILE] [--port N] [--ui-dir DIR] [--asset ID] [--variant ID] [--set NAME] [--seed N] [--force] [--blender PATH] [--godot PATH] [--claude PATH]";
+const USAGE: &str = "uso: kiln <index|check|tools|setup|mcp|trust|serve|stop|build|generate|paint|verify|publish|batch|review|godot|content-manifest> --project DIR [--config FILE] [--out FILE] [--port N] [--ui-dir DIR] [--asset ID] [--assets ID,GLOB*] [--steps build,verify,publish] [--jobs N] [--variant ID] [--set NAME] [--seed N] [--force] [--blender PATH] [--godot PATH] [--claude PATH]";
 
 pub fn load(
     project: &std::path::Path,
@@ -302,6 +314,29 @@ fn main() -> ExitCode {
                 )?;
                 println!("{}", args.project.join(&done.dir).display());
                 Ok(ExitCode::SUCCESS)
+            }
+            "batch" => {
+                if args.assets.is_empty() {
+                    return Err("falta --assets ID,GLOB*".into());
+                }
+                let steps = batch::Steps::parse(args.steps.as_deref().unwrap_or("build,verify,publish"))?;
+                let started = std::time::Instant::now();
+                let out = batch::run(
+                    &args.project,
+                    args.config.as_deref(),
+                    &args.assets,
+                    steps,
+                    args.jobs,
+                    &|l| eprintln!("{l}"),
+                )?;
+                println!("{}", batch::table(&out));
+                let failed = out.iter().filter(|o| o.error.is_some()).count();
+                eprintln!(
+                    "{} piezas, {failed} fallan, {:.0} s",
+                    out.len(),
+                    started.elapsed().as_secs_f64()
+                );
+                Ok(if failed > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
             }
             "paint" => {
                 let id = args.asset.as_deref().ok_or("falta --asset ID")?;
