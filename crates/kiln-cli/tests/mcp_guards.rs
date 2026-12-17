@@ -10,7 +10,8 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 
 /// (name, readOnly, destructive, idempotent, openWorld); absent hint = false.
-const SURFACE: [(&str, bool, bool, bool, bool); 44] = [
+const SURFACE: [(&str, bool, bool, bool, bool); 45] = [
+    ("batch", false, true, false, false),
     ("bind", false, true, true, false),
     ("build", false, true, false, false),
     ("catalog", true, false, false, false),

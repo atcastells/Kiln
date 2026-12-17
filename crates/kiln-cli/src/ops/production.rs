@@ -55,6 +55,41 @@ pub fn publish(jobs: &Jobs, ctx: Arc<Ctx>, asset: &str) -> Result<u64, String> {
     })
 }
 
+/// Builds, verifies and publishes several assets as one job; its result is
+/// the outcome table, and the job fails when any asset failed.
+pub fn batch(
+    jobs: &Jobs,
+    ctx: Arc<Ctx>,
+    patterns: Vec<String>,
+    steps: crate::batch::Steps,
+    at_once: Option<usize>,
+) -> Result<u64, String> {
+    if patterns.iter().all(|p| p.trim().is_empty()) {
+        return Err("faltan los assets".into());
+    }
+    let asked = format!("tanda {}", patterns.join(","));
+    agent::job_in(jobs, &ctx.project.clone(), asked, move |say| {
+        // the workers speak through a channel: the job's `say` stays on this thread
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let worker = std::thread::spawn(move || {
+            let send = move |l: String| {
+                let _ = tx.send(l);
+            };
+            crate::batch::run(&ctx.project, ctx.config.as_deref(), &patterns, steps, at_once, &send)
+        });
+        for line in rx {
+            say(line);
+        }
+        let out = worker.join().map_err(|_| "la tanda se interrumpió".to_string())??;
+        let table = crate::batch::table(&out);
+        if out.iter().any(|o| o.error.is_some()) {
+            Err(table)
+        } else {
+            Ok(Some(table))
+        }
+    })
+}
+
 /// Generates the GLB of a generated asset. `recipe` is a spec as TOML text
 /// whose `[generator]` is saved first: it replaces the recipe of the spec on
 /// disk and leaves the rest of that file alone (with no spec yet, the text is

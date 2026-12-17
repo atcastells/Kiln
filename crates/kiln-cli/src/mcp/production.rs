@@ -32,6 +32,18 @@ struct AssetArgs {
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
+struct BatchArgs {
+    /// Ids de asset o patrones con `*` (p. ej. `crew_base_hair_*`).
+    assets: Vec<String>,
+    /// Pasos, en este orden: `build`, `verify`, `publish`; por defecto los tres.
+    #[serde(default)]
+    steps: Option<Vec<String>>,
+    /// Cuántos assets a la vez; por defecto `[tools] jobs` o la mitad de los núcleos.
+    #[serde(default)]
+    jobs: Option<usize>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 struct PaintArgs {
     /// Id del asset.
     asset: String,
@@ -175,6 +187,26 @@ impl Kiln {
         };
         let jobs = self.jobs.clone();
         match blocking(move || ops::production::publish(&jobs, ctx, &a.asset)).await? {
+            Ok(id) => self.started(id),
+            Err(e) => fail(e),
+        }
+    }
+
+    /// Monta, verifica y publica varios assets en un solo trabajo: los montajes y las verificaciones van en paralelo y Godot importa lo publicado una sola vez. Lo que forma parte de varios se monta antes, una vez. Cada asset falla por su cuenta; el resultado es una tabla con una línea por asset (paso alcanzado y primer error) y el trabajo falla si alguno falló. No acepta assets de receta (`[generator]`). Devuelve un trabajo; sigue su avance llamando a `job`.
+    #[tool(annotations(read_only_hint = false, destructive_hint = true))]
+    async fn batch(&self, Parameters(a): Parameters<BatchArgs>) -> Reply {
+        let steps = match crate::batch::Steps::parse(
+            &a.steps.map_or("build,verify,publish".into(), |s| s.join(",")),
+        ) {
+            Ok(s) => s,
+            Err(e) => return fail(e),
+        };
+        let ctx = match self.run_ctx() {
+            Ok(c) => c,
+            Err(e) => return fail(e),
+        };
+        let jobs = self.jobs.clone();
+        match blocking(move || ops::production::batch(&jobs, ctx, a.assets, steps, a.jobs)).await? {
             Ok(id) => self.started(id),
             Err(e) => fail(e),
         }

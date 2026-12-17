@@ -59,6 +59,7 @@ const COMMANDS: &[(&str, Cover)] = &[
     ("generate", Tool(&["generate"])),
     ("verify", Tool(&["verify"])),
     ("publish", Tool(&["publish"])),
+    ("batch", Tool(&["batch"])),
     ("paint", Tool(&["paint"])),
     ("review", Tool(&["review"])),
     ("godot", Tool(&["godot_measure"])),

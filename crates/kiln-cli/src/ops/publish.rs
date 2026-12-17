@@ -38,38 +38,89 @@ pub fn publish_asset(
     }
     let staged = stage(project, &cfg, id)?;
     say(format!("«{id}» copiado a {}", staged.done.dir));
-    import_in_godot(project, &cfg, &staged, &mut say)?;
+    import_in_godot(project, &cfg, &[&staged], &mut say)?.remove(0)?;
     let done = commit(staged)?;
-    say(format!(
-        "«{id}» publicado en {} (versión {}{})",
-        done.dir,
-        done.version,
-        if done.changed { "" } else { ", sin cambios" }
-    ));
+    say(published(&done));
     Ok(done)
 }
 
-/// Godot imports what was copied when it lies inside its project. The
+fn published(done: &Published) -> String {
+    format!(
+        "«{}» publicado en {} (versión {}{})",
+        done.asset,
+        done.dir,
+        done.version,
+        if done.changed { "" } else { ", sin cambios" }
+    )
+}
+
+/// What became of one asset of `publish_many`.
+pub type Each = (String, Result<Published, String>);
+
+/// Publishes several verified assets with a single import of Godot. Each
+/// one succeeds or fails on its own: one that Godot did not import keeps the
+/// version it had. An error is returned only when Godot cannot be run.
+pub fn publish_many(
+    project: &Path,
+    config_file: Option<&Path>,
+    ids: &[String],
+    say: &mut dyn FnMut(String),
+) -> Result<Vec<Each>, String> {
+    let cfg = crate::production::config(project, config_file)?;
+    let mut results: Vec<Each> = Vec::new();
+    let mut staged = Vec::new();
+    for id in ids {
+        match stage(project, &cfg, id) {
+            Ok(s) => {
+                say(format!("«{id}» copiado a {}", s.done.dir));
+                staged.push(s);
+            }
+            Err(e) => results.push((id.clone(), Err(e))),
+        }
+    }
+    let imported = if staged.is_empty() {
+        Vec::new()
+    } else {
+        import_in_godot(project, &cfg, &staged.iter().collect::<Vec<_>>(), say)?
+    };
+    for (s, imported) in staged.into_iter().zip(imported) {
+        let id = s.done.asset.clone();
+        let done = imported.and_then(|_| commit(s));
+        if let Ok(d) = &done {
+            say(published(d));
+        }
+        results.push((id, done));
+    }
+    Ok(results)
+}
+
+/// Godot imports what was copied when it lies inside its project, once for
+/// all of `staged`; the answer says, for each, whether it was imported. The
 /// `.import` of each GLB is removed first, so finding it afterwards means
 /// this run wrote it.
 fn import_in_godot(
     project: &Path,
     cfg: &kiln_core::Config,
-    staged: &Staged,
+    staged: &[&Staged],
     say: &mut dyn FnMut(String),
-) -> Result<(), String> {
-    let done = &staged.done;
+) -> Result<Vec<Result<(), String>>, String> {
+    let skipped = || staged.iter().map(|_| Ok(())).collect();
     let Some(gp) = &cfg.tools.godot_project else {
         say("Sin [tools] godot_project: Godot no importa lo publicado".into());
-        return Ok(());
+        return Ok(skipped());
     };
     let canon = |p: std::path::PathBuf| {
         std::fs::canonicalize(&p).map_err(|e| format!("{}: {e}", p.display()))
     };
-    let (gp, dest) = (canon(project.join(gp))?, canon(project.join(&done.dir))?);
-    if !dest.starts_with(&gp) {
+    let gp = canon(project.join(gp))?;
+    let mut dests = Vec::new();
+    for s in staged {
+        let dest = canon(project.join(&s.done.dir))?;
+        dests.push(dest.starts_with(&gp).then_some(dest));
+    }
+    if dests.iter().all(Option::is_none) {
         say("Lo publicado queda fuera del proyecto de Godot: no se importa".into());
-        return Ok(());
+        return Ok(skipped());
     }
     // without a project file Godot opens its project manager and never ends
     if !gp.join("project.godot").is_file() {
@@ -77,41 +128,58 @@ fn import_in_godot(
             "{} no tiene project.godot: Godot no importa lo publicado",
             gp.display()
         ));
-        return Ok(());
+        return Ok(skipped());
     }
     if kiln_core::tools::locate(&cfg.tools.godot).is_none() {
         say(format!(
             "No se encuentra «{}»: publicado sin importar en Godot",
             cfg.tools.godot
         ));
-        return Ok(());
+        return Ok(skipped());
     }
-    for (f, _) in &staged.outputs {
-        let _ = std::fs::remove_file(dest.join(format!("{f}.import")));
+    for (s, dest) in staged.iter().zip(&dests) {
+        let Some(dest) = dest else { continue };
+        for (f, _) in &s.outputs {
+            let _ = std::fs::remove_file(dest.join(format!("{f}.import")));
+        }
     }
     say(format!("Godot importa lo publicado ({})", cfg.tools.godot));
-    let build = kiln_core::build::out_dir(project, cfg, &done.asset);
+    let build = kiln_core::build::out_dir(project, cfg, &staged[0].done.asset);
     let out = crate::run::godot(
         cfg,
         vec!["--path".into(), gp.into(), "--import".into()],
         &build,
         "godot-publish",
     )?;
-    for (f, variant) in &staged.outputs {
-        if out.timed_out || !dest.join(format!("{f}.import")).exists() {
-            return Err(format!(
-                "copiado a {}, pero Godot no importó {f}: {} (la versión publicada no cambia)",
-                done.dir,
-                out.error_tail(2)
-            ));
-        }
-        let materials = match variant {
-            Some(v) => format!("materials--{v}.json"),
-            None => "materials.json".into(),
+    let mut answer = Vec::new();
+    for (s, dest) in staged.iter().zip(&dests) {
+        let Some(dest) = dest else {
+            answer.push(Ok(()));
+            continue;
         };
-        crate::production::link_godot(project, cfg, &dest.join(f), &build.join(materials), say);
+        let build = kiln_core::build::out_dir(project, cfg, &s.done.asset);
+        let missing = s
+            .outputs
+            .iter()
+            .find(|(f, _)| out.timed_out || !dest.join(format!("{f}.import")).exists());
+        if let Some((f, _)) = missing {
+            answer.push(Err(format!(
+                "copiado a {}, pero Godot no importó {f}: {} (la versión publicada no cambia)",
+                s.done.dir,
+                out.error_tail(2)
+            )));
+            continue;
+        }
+        for (f, variant) in &s.outputs {
+            let materials = match variant {
+                Some(v) => format!("materials--{v}.json"),
+                None => "materials.json".into(),
+            };
+            crate::production::link_godot(project, cfg, &dest.join(f), &build.join(materials), say);
+        }
+        answer.push(Ok(()));
     }
-    Ok(())
+    Ok(answer)
 }
 
 /// What `stage` copied, waiting for its contract to be written.
@@ -542,6 +610,42 @@ mod tests {
         let e = publish_files(&p.0, &c, "crate").unwrap_err();
         assert!(e.contains("cambió después de verificarlo"), "{e}");
         assert!(!dest(&p, "crate").join("crate--red.glb").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn batch_imports_once_and_keeps_a_failed_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = project();
+        let (fake, calls) = (p.0.join("fake-godot"), p.0.join("calls.txt"));
+        // imports crate and box, never barrel
+        let touch = ["crate", "box"]
+            .map(|id| format!("touch '{}'", dest(&p, id).join(format!("{id}.glb.import")).display()))
+            .join("\n");
+        std::fs::write(&fake, format!("#!/bin/sh\necho x >> '{}'\n{touch}\n", calls.display())).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let toml = format!(
+            "[project]\nname = \"t\"\n[publish]\ndir = \"game/assets\"\n[tools]\ngodot = \"{}\"\ngodot_project = \"game\"\n",
+            fake.display()
+        );
+        std::fs::write(p.0.join("kiln.toml"), &toml).unwrap();
+        let c = kiln_core::Config::parse(&toml).unwrap();
+        std::fs::create_dir_all(p.0.join("game")).unwrap();
+        std::fs::write(p.0.join("game/project.godot"), "config_version=5\n").unwrap();
+        for id in ["crate", "box", "barrel"] {
+            make_build(&p, &c, id, &[(None, id.as_bytes())]);
+        }
+        std::fs::create_dir_all(dest(&p, "barrel")).unwrap();
+        std::fs::write(dest(&p, "barrel").join("asset.json"), r#"{"version": 4, "outputs": []}"#).unwrap();
+        let ids = ["barrel", "box", "crate"].map(String::from);
+        let got = publish_many(&p.0, None, &ids, &mut |_| {}).unwrap();
+        assert_eq!(std::fs::read_to_string(&calls).unwrap(), "x\n", "one Godot import");
+        let by = |id: &str| &got.iter().find(|(i, _)| i == id).unwrap().1;
+        assert_eq!(by("crate").as_ref().unwrap().version, 1);
+        assert_eq!(by("box").as_ref().unwrap().version, 1);
+        assert!(by("barrel").as_ref().unwrap_err().contains("Godot no importó barrel.glb"));
+        assert_eq!(read_json(&dest(&p, "barrel").join("asset.json"))["version"], 4);
+        assert_eq!(read_json(&dest(&p, "box").join("asset.json"))["version"], 1);
     }
 
     #[cfg(unix)]

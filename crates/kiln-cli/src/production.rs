@@ -38,18 +38,7 @@ pub fn build_asset(
     }
     let mut rebuilt: Vec<&str> = Vec::new();
     for c in &order[..order.len() - 1] {
-        let spec = cat.specs.iter().find(|s| &s.asset.id == c);
-        let fresh = build::child_glb(project, &cfg, c, None).is_some()
-            && cat
-                .builds
-                .get(c)
-                .is_some_and(|r| r.stale.is_empty() && r.changed.is_empty())
-            && !spec.is_some_and(|s| {
-                kiln_core::spec::made_of(s)
-                    .iter()
-                    .any(|g| rebuilt.contains(g))
-            });
-        if !fresh {
+        if needs_build(project, &cfg, &cat, c, &rebuilt) {
             say(format!("Antes, «{c}», que forma parte de «{id}»"));
             build_one(project, config_file, c, &mut say)?;
             rebuilt.push(c);
@@ -58,7 +47,31 @@ pub fn build_asset(
     build_one(project, config_file, id, say)
 }
 
-fn build_one(
+/// Whether the asset `c`, which others are made of, has to be assembled
+/// again: it was never built, its pieces changed, or one of its own was
+/// assembled again in this run (`rebuilt`).
+pub(crate) fn needs_build(
+    project: &Path,
+    cfg: &Config,
+    cat: &kiln_core::Catalog,
+    c: &str,
+    rebuilt: &[&str],
+) -> bool {
+    let spec = cat.specs.iter().find(|s| s.asset.id == c);
+    let fresh = build::child_glb(project, cfg, c, None).is_some()
+        && cat
+            .builds
+            .get(c)
+            .is_some_and(|r| r.stale.is_empty() && r.changed.is_empty())
+        && !spec.is_some_and(|s| {
+            kiln_core::spec::made_of(s)
+                .iter()
+                .any(|g| rebuilt.contains(g))
+        });
+    !fresh
+}
+
+pub(crate) fn build_one(
     project: &Path,
     config_file: Option<&Path>,
     id: &str,
@@ -374,6 +387,20 @@ fn export_blends(
     only: Option<&[String]>,
     say: &mut dyn FnMut(String),
 ) -> Result<usize, String> {
+    export_blends_at_once(project, cfg, cat, only, 1, say)
+}
+
+/// `export_blends` with up to `jobs` Blenders at a time. Each export writes
+/// its own GLB; the cache that records them is written afterwards, one by
+/// one, for the ones that worked. The first failure is the error.
+pub(crate) fn export_blends_at_once(
+    project: &Path,
+    cfg: &Config,
+    cat: &kiln_core::Catalog,
+    only: Option<&[String]>,
+    jobs: usize,
+    say: &mut dyn FnMut(String),
+) -> Result<usize, String> {
     let reqs: Vec<_> = kiln_core::blend::requests(project, cfg, cat)
         .into_iter()
         .filter(|r| only.is_none_or(|keys| keys.contains(&r.key)))
@@ -388,6 +415,8 @@ fn export_blends(
     std::fs::write(&script, EXPORT_PIECE).map_err(|e| e.to_string())?;
     for r in &reqs {
         say(format!("Blender exporta {} ({})", r.key, cfg.tools.blender));
+    }
+    let done = crate::batch::run_pool(&reqs, jobs, |r| {
         let glb = Path::new(&r.glb);
         let _ = std::fs::remove_file(glb);
         let name = format!("export-{}", r.key.replace('/', "__"));
@@ -395,7 +424,16 @@ fn export_blends(
         if !out.success() || !glb.exists() {
             return Err(out.failure(&format!("Blender no pudo exportar {}", r.key)));
         }
-        kiln_core::blend::record(project, cfg, r)?;
+        Ok(())
+    });
+    let mut first = None;
+    for (r, d) in reqs.iter().zip(done) {
+        match d {
+            Ok(()) => kiln_core::blend::record(project, cfg, r)?,
+            Err(e) => {
+                first.get_or_insert(e);
+            }
+        }
     }
-    Ok(reqs.len())
+    first.map_or(Ok(reqs.len()), Err)
 }
