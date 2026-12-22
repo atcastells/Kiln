@@ -289,7 +289,7 @@ pub fn journey(ctx: &Ctx, cat: &kiln_core::Catalog, cfg: &kiln_core::Config) -> 
             let validation: Option<Value> = std::fs::read(kiln_core::build::out_dir(&ctx.project, cfg, id).join("validation.json"))
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok());
-            let verified = validation.as_ref().map(|v| v["status"] == "passed");
+            let verified = validation.as_ref().map(|v| v["valid"] == true);
             let published = publish.as_ref().is_some_and(|d| ctx.project.join(d).join(id).join("asset.json").is_file());
             json!({ "asset": id, "generated": generated, "built": built, "verified": verified, "published": published })
         })
@@ -422,6 +422,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn the_journey_reads_the_verdict_that_verify_writes() {
+        let d = temp();
+        let (_, ctx) = example(&d, "Mi primer juego").unwrap();
+        let cat = super::super::read::load(&ctx).unwrap();
+        let mut cfg = crate::production::config(&d, None).unwrap();
+        // `next` asks for the tools when they are missing: any program that runs stands in for them.
+        cfg.tools.blender = "/bin/sh".into();
+        cfg.tools.godot = "/bin/sh".into();
+        let dir = kiln_core::build::out_dir(&d, &cfg, "farol");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("farol.glb"), b"glb").unwrap();
+        for (report, verified, says) in [
+            (None, Value::Null, "`verify`"),
+            (Some(r#"{"valid":true}"#), json!(true), "`publish`"),
+            (Some(r#"{"valid":false}"#), json!(false), "falló"),
+        ] {
+            if let Some(r) = report {
+                std::fs::write(dir.join("validation.json"), r).unwrap();
+            }
+            let steps = journey(&ctx, &cat, &cfg);
+            assert_eq!(steps[0]["verified"], verified, "{report:?}");
+            let n = next(&cfg, &steps).unwrap();
+            assert!(n.contains(says), "{report:?}: {n}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
